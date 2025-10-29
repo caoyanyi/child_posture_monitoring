@@ -1,0 +1,48 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environment
+menv/
+
+# Configuration files
+config.json
+
+# Recordings and logs
+recordings/
+*.log
+
+# Test files
+test_*.py
+*_test.py
+final_test.py
+system_check.py
+silent_run.py
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Temporary files
+*.tmp
+*.temp
+
+# Media files (except for required sounds)
+sounds/*.mp3
+sounds/*.wav
+!sounds/reminder.mp3
+
+# Static files (if any)
+static/*/*

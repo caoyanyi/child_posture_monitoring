@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# 在导入其他模块之前设置环境变量来抑制警告
+import os
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
+
+import json
+import threading
+import time
+import datetime
+import sys
+from typing import Optional, Any, Dict, Union
+
+# 添加当前目录到Python路径
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+try:
+    import cv2
+    from flask import Flask, render_template, Response, request, jsonify
+    from camera import Camera
+    from detection import PostureDetector
+except ImportError as e:
+    print(f"导入模块时出错: {e}")
+    print("请确保已正确安装所有依赖项并激活虚拟环境")
+    sys.exit(1)
+
+app = Flask(__name__)
+
+# 全局变量
+camera: Optional[Camera] = None
+detector: Optional[PostureDetector] = None
+is_monitoring = False
+monitoring_thread: Optional[threading.Thread] = None
+schedule_timer: Optional[threading.Thread] = None
+
+# 加载配置
+def load_config():
+    with open('config.json', 'r') as f:
+        return json.load(f)
+
+config = load_config()
+
+# 保存配置
+def save_config(new_config):
+    global config
+    config = new_config
+    with open('config.json', 'w') as f:
+        json.dump(config, f, indent=4)
+
+# 初始化系统
+def init_system():
+    global camera, detector
+    camera = Camera(config['camera']['resolution'], config['camera']['fps'])
+    detector = PostureDetector(config['detection']['confidence_threshold'])
+    
+    # 如果启用了定时功能，设置定时任务
+    if config['schedule']['enabled']:
+        setup_schedule()
+
+# 设置定时任务
+def setup_schedule():
+    import schedule
+    
+    def start_monitoring_scheduled():
+        global is_monitoring
+        if not is_monitoring:
+            start_monitoring()
+    
+    def stop_monitoring_scheduled():
+        global is_monitoring
+        if is_monitoring:
+            stop_monitoring()
+    
+    # 清除现有的定时任务
+    schedule.clear()
+    
+    # 添加新的定时任务
+    schedule.every().day.at(config['schedule']['start_time']).do(start_monitoring_scheduled)
+    schedule.every().day.at(config['schedule']['end_time']).do(stop_monitoring_scheduled)
+    
+    # 启动定时任务线程
+    def run_schedule():
+        while True:
+            schedule.run_pending()
+            time.sleep(60)
+    
+    global schedule_timer
+    if schedule_timer:
+        schedule_timer.join(timeout=1)
+    schedule_timer = threading.Thread(target=run_schedule, daemon=True)
+    schedule_timer.start()
+
+# 启动监测
+def start_monitoring():
+    global is_monitoring, monitoring_thread, camera
+    if is_monitoring or camera is None:
+        return
+    
+    is_monitoring = True
+    camera.start()
+    
+    def monitor_loop():
+        global detector, camera
+        while is_monitoring and camera is not None:
+            frame = camera.get_frame()
+            if frame is not None and detector is not None:
+                try:
+                    # 检测不良姿势
+                    result = detector.detect(frame)
+                    if result['detected']:
+                        # 保存违规照片
+                        timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+                        filename = f"recordings/{timestamp}_{result['type']}.jpg"
+                        detector.save_frame(frame, filename)
+                        
+                        # 播放提醒音效
+                        if config['reminder']['sound_enabled']:
+                            detector.play_sound(config['reminder']['sound_file'])
+                except Exception as e:
+                    print(f"检测过程中出现错误: {e}")
+                    # 继续执行而不中断
+            time.sleep(config['detection']['interval'])
+    
+    monitoring_thread = threading.Thread(target=monitor_loop, daemon=True)
+    monitoring_thread.start()
+
+# 停止监测
+def stop_monitoring():
+    global is_monitoring, camera
+    is_monitoring = False
+    if monitoring_thread:
+        monitoring_thread.join(timeout=1)
+    if camera is not None:
+        camera.stop()
+
+# 生成视频流
+def generate_frames():
+    global camera, detector
+    while True:
+        if camera is not None:
+            frame = camera.get_frame()
+            if frame is not None:
+                try:
+                    # 如果正在监测，进行实时检测显示
+                    if is_monitoring and detector is not None:
+                        frame = detector.draw_detection(frame)
+                    
+                    # 编码为JPEG
+                    ret, buffer = cv2.imencode('.jpg', frame)
+                    if ret:
+                        frame = buffer.tobytes()
+                        yield (b'--frame\r\n' 
+                              b'Content-Type: image/jpeg\r\n\r\n' + frame + b'\r\n')
+                except Exception as e:
+                    print(f"视频流处理过程中出现错误: {e}")
+                    # 发送一个错误帧或跳过
+                    continue
+        time.sleep(0.1)
+
+# 路由定义
+@app.route('/')
+def index():
+    # 获取记录的照片列表
+    recordings = []
+    if os.path.exists('recordings'):
+        recordings = sorted(os.listdir('recordings'), reverse=True)
+    
+    return render_template('index.html', 
+                          is_monitoring=is_monitoring,
+                          recordings=recordings,
+                          config=config)
+
+@app.route('/video_feed')
+def video_feed():
+    return Response(generate_frames(), 
+                   mimetype='multipart/x-mixed-replace; boundary=frame')
+
+@app.route('/control', methods=['POST'])
+def control():
+    global camera, detector
+    request_data: Optional[Dict[str, Any]] = request.json
+    if request_data is None:
+        return jsonify({'status': 'error', 'message': '无效请求'})
+        
+    action = request_data.get('action')
+    
+    if action == 'start':
+        if camera is not None and detector is not None:
+            start_monitoring()
+            return jsonify({'status': 'success', 'message': '监测已启动'})
+        else:
+            return jsonify({'status': 'error', 'message': '系统未初始化'})
+    elif action == 'stop':
+        if camera is not None:
+            stop_monitoring()
+            return jsonify({'status': 'success', 'message': '监测已停止'})
+        else:
+            return jsonify({'status': 'error', 'message': '系统未初始化'})
+    else:
+        return jsonify({'status': 'error', 'message': '未知命令'})
+
+@app.route('/config', methods=['GET', 'POST'])
+def handle_config():
+    global config
+    
+    if request.method == 'POST':
+        new_config: Optional[Dict[str, Any]] = request.json
+        if new_config is not None:
+            save_config(new_config)
+            
+            # 如果定时设置被修改，重新设置定时任务
+            if 'schedule' in new_config:
+                setup_schedule()
+            
+            return jsonify({'status': 'success', 'message': '配置已保存'})
+        else:
+            return jsonify({'status': 'error', 'message': '无效配置'})
+    else:
+        return jsonify(config)
+
+@app.route('/delete_recording/<filename>', methods=['DELETE'])
+def delete_recording(filename):
+    filepath = os.path.join('recordings', filename)
+    if os.path.exists(filepath):
+        os.remove(filepath)
+        return jsonify({'status': 'success'})
+    return jsonify({'status': 'error'})
+
+if __name__ == '__main__':
+    # 初始化系统
+    try:
+        init_system()
+    except Exception as e:
+        print(f"初始化系统时出错: {e}")
+        sys.exit(1)
+    
+    # 启动Flask应用
+    app.run(host='0.0.0.0', port=5000, threaded=True)
