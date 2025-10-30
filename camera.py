@@ -18,6 +18,8 @@ class Camera:
         self.frame_lock = threading.Lock()
         self.current_frame = None
         self.capture_thread = None
+        self.frame_counter = 0
+        self.last_frame_time = 0
         
     def start(self):
         if self.running:
@@ -27,12 +29,13 @@ class Camera:
             # 初始化Picamera2
             self.picam2 = Picamera2()
             
-            # 配置摄像头
+            # 配置摄像头，使用较低的分辨率以提高性能
             config = self.picam2.create_preview_configuration(
                 main={
                     "size": self.resolution,
-                    "format": "RGB888"
-                }
+                    "format": "BGR888"  # 直接使用BGR格式
+                },
+                buffer_count=4  # 减少缓冲区数量以降低内存使用
             )
             self.picam2.configure(config)
             
@@ -70,15 +73,28 @@ class Camera:
         print("摄像头已停止")
     
     def _capture_loop(self):
+        self.frame_counter = 0
+        self.last_frame_time = time.time()
+        
         while self.running:
             try:
-                frame = self.picam2.capture_array()
-                if frame is not None:
-                    # 将RGB转换为BGR格式（OpenCV使用BGR）
-                    frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-                    with self.frame_lock:
-                        self.current_frame = frame.copy()
-                time.sleep(1 / self.fps)
+                if self.picam2 is not None:
+                    frame = self.picam2.capture_array()
+                    if frame is not None:
+                        # 控制帧率，避免过度消耗CPU
+                        current_time = time.time()
+                        if (current_time - self.last_frame_time) >= (1.0 / self.fps):
+                            with self.frame_lock:
+                                self.current_frame = frame.copy()
+                            self.last_frame_time = current_time
+                        
+                        # 打印帧率信息用于调试（每30帧打印一次）
+                        self.frame_counter += 1
+                        if self.frame_counter % 30 == 0:
+                            print(f"摄像头帧率: {self.fps}, 分辨率: {self.resolution}")
+                    else:
+                        # 如果没有获取到帧，短暂休眠
+                        time.sleep(0.01)
             except Exception as e:
                 print(f"捕获帧时出错: {e}")
                 # 短暂暂停后继续

@@ -31,13 +31,13 @@ class PostureDetector:
         
         # 初始化检测器
         self.face_mesh = self.mp_face_mesh.FaceMesh(
-            min_detection_confidence=confidence_threshold,
-            min_tracking_confidence=confidence_threshold,
+            min_detection_confidence=0.3,  # 降低置信度要求
+            min_tracking_confidence=0.3,   # 降低跟踪置信度要求
             max_num_faces=1
         )
         self.hands = self.mp_hands.Hands(
-            min_detection_confidence=confidence_threshold,
-            min_tracking_confidence=confidence_threshold,
+            min_detection_confidence=0.3,  # 降低置信度要求
+            min_tracking_confidence=0.3,   # 降低跟踪置信度要求
             max_num_hands=2
         )
         
@@ -57,26 +57,40 @@ class PostureDetector:
             'details': {}
         }
         
-        # 转换为RGB格式
+        # 添加调试信息
+        print(f"输入帧形状: {frame.shape}, 数据类型: {frame.dtype}")
+        
+        # 转换为RGB格式（MediaPipe需要RGB格式）
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        print(f"RGB帧形状: {rgb_frame.shape}")
         
         # 检测面部
         face_results = self.face_mesh.process(rgb_frame)
         # 检测手部
         hand_results = self.hands.process(rgb_frame)
         
+        print(f"面部检测结果: {face_results.multi_face_landmarks is not None}")
+        if hand_results.multi_hand_landmarks:
+            print(f"手部检测结果: 检测到 {len(hand_results.multi_hand_landmarks)} 只手")
+        else:
+            print("手部检测结果: 未检测到手部")
+        
         if face_results.multi_face_landmarks:
             face_landmarks = face_results.multi_face_landmarks[0]
             
             # 检测歪头
-            if self._detect_head_tilt(face_landmarks, frame.shape):
+            head_tilt_result = self._detect_head_tilt(face_landmarks, frame.shape)
+            print(f"歪头检测结果: {head_tilt_result}")
+            if head_tilt_result:
                 results['detected'] = True
                 results['type'] = 'head_tilt'
                 results['details']['confidence'] = 0.8
                 return results
             
             # 检测斜视
-            if self._detect_strabismus(face_landmarks, frame.shape):
+            strabismus_result = self._detect_strabismus(face_landmarks, frame.shape)
+            print(f"斜视检测结果: {strabismus_result}")
+            if strabismus_result:
                 results['detected'] = True
                 results['type'] = 'strabismus'
                 results['details']['confidence'] = 0.75
@@ -84,7 +98,9 @@ class PostureDetector:
             
             # 如果手部在嘴附近，检测咬手
             if hand_results.multi_hand_landmarks:
-                if self._detect_hand_in_mouth(face_landmarks, hand_results.multi_hand_landmarks, frame.shape):
+                hand_in_mouth_result = self._detect_hand_in_mouth(face_landmarks, hand_results.multi_hand_landmarks, frame.shape)
+                print(f"咬手检测结果: {hand_in_mouth_result}")
+                if hand_in_mouth_result:
                     results['detected'] = True
                     results['type'] = 'hand_in_mouth'
                     results['details']['confidence'] = 0.85
@@ -235,6 +251,34 @@ class PostureDetector:
                     )
         
         return annotated_frame
+    
+    def test_detection(self):
+        """测试函数，用于验证MediaPipe是否能正常工作"""
+        import numpy as np
+        
+        # 创建一个简单的测试图像（黑色背景，白色圆圈代表面部）
+        test_image = np.zeros((480, 640, 3), dtype=np.uint8)
+        # 绘制一个圆圈代表面部
+        cv2.circle(test_image, (320, 240), 100, (255, 255, 255), -1)
+        # 绘制两个小圆圈代表眼睛
+        cv2.circle(test_image, (280, 200), 15, (0, 0, 0), -1)
+        cv2.circle(test_image, (360, 200), 15, (0, 0, 0), -1)
+        # 绘制一个弧线代表嘴巴
+        cv2.ellipse(test_image, (320, 280), (40, 20), 0, 0, 180, (0, 0, 0), 2)
+        
+        print(f"测试图像形状: {test_image.shape}")
+        
+        # 转换为RGB格式
+        rgb_frame = cv2.cvtColor(test_image, cv2.COLOR_BGR2RGB)
+        
+        # 检测面部
+        face_results = self.face_mesh.process(rgb_frame)
+        print(f"测试面部检测结果: {face_results.multi_face_landmarks is not None}")
+        
+        if face_results.multi_face_landmarks:
+            print(f"检测到面部，关键点数量: {len(face_results.multi_face_landmarks[0].landmark)}")
+        
+        return face_results.multi_face_landmarks is not None
     
     def save_frame(self, frame, filename):
         # 确保目录存在
